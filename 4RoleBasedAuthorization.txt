@@ -1,0 +1,105 @@
+🔐 Role-Based Authorization (what are you allowed to do?)
+
+You already understand JWT authentication.
+Now we’ll control access using roles like USER, ADMIN, etc.
+
+🧠 1️⃣ Authentication vs Authorization (Quick Recap)
+Concept	Meaning
+Authentication	Verifies identity
+Authorization	Verifies permissions
+
+JWT filter handles authentication.
+Spring Security handles authorization using roles.
+
+🏗 2️⃣ Where Role-Based Authorization Happens in Pipeline
+Request
+↓
+JwtAuthenticationFilter (sets Authentication)
+↓
+SecurityContextHolder
+↓
+AuthorizationFilter   👈 ROLE CHECK HERE
+↓
+Controller
+
+So:
+Roles are checked AFTER authentication.
+
+🧩 3️⃣ How Roles Work Internally
+Spring Security stores roles as:
+ROLE_USER
+ROLE_ADMIN
+
+When you write:
+.hasRole("ADMIN")
+
+Spring actually checks:
+"ROLE_ADMIN"
+
+That prefix is automatic.
+
+🧱 4️⃣ Database Role Example (Recommended)
+User Entity
+@Entity
+public class AppUser {
+
+    @Id
+    @GeneratedValue
+    private Long id;
+
+    private String username;
+    private String password;
+
+    private String role; // USER or ADMIN
+}
+UserDetailsService
+@Override
+public UserDetails loadUserByUsername(String username) {
+
+    AppUser user = repo.findByUsername(username)
+            .orElseThrow(() -> new UsernameNotFoundException("User not found"));
+
+    return User.builder()
+            .username(user.getUsername())
+            .password(user.getPassword())
+            .roles(user.getRole())  // adds ROLE_ automatically
+            .build();
+}
+
+Now roles are inside:
+Authentication.getAuthorities()
+
+🧩 5️⃣ URL-Based Role Authorization
+In SecurityFilterChain:
+
+@Bean
+SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+
+    http
+        .csrf(csrf -> csrf.disable())
+        .sessionManagement(s ->
+            s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+        )
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/auth/**").permitAll()
+            .requestMatchers("/admin/**").hasRole("ADMIN")
+            .requestMatchers("/user/**").hasAnyRole("USER", "ADMIN")
+            .anyRequest().authenticated()
+        );
+
+    return http.build();
+}
+
+What this means
+| Endpoint    | Who can access         |
+| ----------- | ---------------------- |
+| `/auth/**`  | Anyone                 |
+| `/admin/**` | Only ADMIN             |
+| `/user/**`  | USER or ADMIN          |
+| others      | Any authenticated user |
+
+🎤 Interview-Perfect Answer
+
+Q: How does role-based authorization work in Spring Security?
+
+After authentication, Spring Security checks the user's GrantedAuthorities against URL or method-level security rules using AuthorizationFilter. If the user lacks the required role, an AccessDeniedException is thrown, resulting in a 403 response.

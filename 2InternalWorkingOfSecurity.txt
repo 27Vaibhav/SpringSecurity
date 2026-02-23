@@ -1,0 +1,315 @@
+In a Spring boot application, we only need to include the spring-boot starter-security dependency and Spring boot auto-configured the security with sensible defaults defined in WebSecurityConfiguration class.
+<dependency>
+<groupId>org.springframework.boot</groupId>
+<artifactId>spring-boot-starter-security</artifactId>
+</dependency
+
+🧩 1. Spring Security ≠ Authentication Only
+Most beginners think Spring Security = login + roles.
+Actually, Spring Security does 3 major jobs:
+
+A. Authentication
+→ Who are you?
+B. Authorization
+→ Are you allowed to do this?
+C. Protection
+→ Protect against attacks (CSRF, XSS, Sessions, Clickjacking, etc.)
+
+Spring Security works because of Servlet Filters.
+Two things must happen for security to work:
+Spring must automatically register security filters → SecurityFilterAutoConfiguration
+Spring must know which filters to apply and in what order → SecurityFilterChain
+
+1️⃣ What is SecurityFilterAutoConfiguration?
+✅ What it is
+SecurityFilterAutoConfiguration is a Spring Boot auto-configuration class.
+Its job is simple but critical:
+Automatically register Spring Security’s filter infrastructure into the application
+Without it → Spring Security would not run at all.
+
+✅ What problem does it solve?
+Before Spring Boot, you had to manually register filters in web.xml.
+Spring Boot says:
+“If Spring Security is on the classpath, I’ll wire it for you.”
+That’s exactly what SecurityFilterAutoConfiguration does.
+
+✅ What it auto-configures internally
+When Spring Boot starts and sees:
+spring-boot-starter-security
+It triggers:
+SecurityFilterAutoConfiguration
+
+Which registers:
+DelegatingFilterProxy
+FilterChainProxy
+Default security filters
+Default SecurityFilterChain (if you didn’t define one)
+
+🔁 Where it fits in the request flow
+HTTP Request
+↓
+Tomcat / Servlet Container
+↓
+DelegatingFilterProxy   ← registered by SecurityFilterAutoConfiguration
+↓
+FilterChainProxy        ← Spring Security core
+↓
+SecurityFilterChain(s)  ← your rules live here
+↓
+DispatcherServlet
+↓
+Controller
+
+So:
+SecurityFilterAutoConfiguration = “install Spring Security into the web app”
+
+2️⃣ What is SecurityFilterChain?
+✅ What it is
+SecurityFilterChain is a definition of security rules + filters for requests.
+
+It answers two questions:
+Which requests does this chain apply to?
+Which security filters should run for those requests?
+
+Think of it as:
+“For these URLs → apply these security rules → using these filters”
+
+✅ Simple definition
+@Bean
+SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    http
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/public/**").permitAll()
+            .anyRequest().authenticated()
+        )
+        .formLogin();
+
+    return http.build();
+}
+
+This creates ONE SecurityFilterChain.
+🔁 Where it fits internally
+Inside Spring Security:
+FilterChainProxy
+   ├── SecurityFilterChain #1
+   ├── SecurityFilterChain #2
+   └── SecurityFilterChain #3
+Each chain has:
+a request matcher
+a list of filters
+
+3️⃣ Relationship Between Them (VERY IMPORTANT)
+| Component                         | Responsibility                               |
+| --------------------------------- | -------------------------------------------- |
+| `SecurityFilterAutoConfiguration` | Registers Spring Security into the app       |
+| `DelegatingFilterProxy`           | Bridges Servlet container → Spring           |
+| `FilterChainProxy`                | Chooses which SecurityFilterChain applies    |
+| `SecurityFilterChain`             | Defines security rules + filters             |
+| Security Filters                  | Do authentication, authorization, CSRF, etc. |
+
+
+🏛 2. Core Architecture Components
+Spring Security internally uses:
+✔ FilterChainProxy
+✔ Security Filters (15+ filters)
+✔ AuthenticationManager
+✔ AuthenticationProvider
+✔ UserDetailsService
+✔ PasswordEncoder
+✔ SecurityContext
+✔ SecurityContextHolder
+✔ AccessDecisionManager
+We’ll see how these fit.
+
+Spring Security works before your controllers.
+
+🧱 4. The Spring Security Filter Chain
+Spring Security is built on Java Servlet Filters.
+
+Important filters include:
+SecurityContextPersistenceFilter
+UsernamePasswordAuthenticationFilter
+BearerTokenAuthenticationFilter (JWT)
+BasicAuthenticationFilter
+ExceptionTranslationFilter
+AuthorizationFilter
+CsrfFilter
+LogoutFilter
+
+Security uses a FilterChainProxy which manages these.
+
+🔐 5. Authentication Flow (Internal)
+Let’s see how login works internally (form login or basic same idea):
+
+Step 1: Credentials come (username + password)
+Filter catches it:
+UsernamePasswordAuthenticationFilter
+
+It creates an Authentication object:
+new UsernamePasswordAuthenticationToken(username, password)
+
+Step 2: AuthenticationManager invoked
+AuthenticationManager.authenticate(authentication)
+
+Step 3: Delegates to AuthenticationProvider
+Default provider:
+DaoAuthenticationProvider
+responsible for:
+✔ loading user
+✔ checking password
+✔ building authorities
+
+Step 4: Loads UserDetails via UserDetailsService
+UserDetailsService.loadUserByUsername()
+
+Your implementation returns:
+UserDetails
+containing:
+✔ username
+✔ hashed password
+✔ roles/authorities
+✔ status flags (locked, expired, disabled)
+
+Step 5: PasswordEncoder checks password
+passwordEncoder.matches(raw, encoded)
+
+Step 6: On success → returns fully authenticated Authentication object
+with:
+✔ principal
+✔ authorities
+✔ credentials = null (for safety)
+
+Step 7: Stored in SecurityContext
+SecurityContextHolder.getContext().setAuthentication(auth)
+
+Step 8: Stored in HTTP Session (for stateful login)
+JSESSIONID cookie
+Next request → user stays logged in without re-login.
+
+🧩 6. SecurityContext & SecurityContextHolder
+After authentication:
+SecurityContext contains login info.
+SecurityContextHolder is a static holder for current thread (because Spring MVC = thread per request model).
+
+This is what lets you call:
+Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+
+🚫 7. Authorization Flow (Internal)
+When user accesses protected endpoint:
+Filter → AuthorizationManager → AccessDecision
+Roles/Authorities checked against:
+✔ URL rules
+✔ Method rules
+✔ Annotation rules
+
+Examples:
+✔ URL-based:
+http.authorizeHttpRequests(req -> req
+    .requestMatchers("/admin/**").hasRole("ADMIN")
+);
+
+✔ Method-based:
+@PreAuthorize("hasRole('ADMIN')")
+
+📝 8. How Spring Knows Which User?
+Because request carries identity via either:
+A. Session Cookie (stateful apps)
+Cookie: JSESSIONID=xyz123
+Spring Security retrieves user from session.
+
+B. JWT Token (stateless APIs)
+BearerTokenAuthenticationFilter extracts:
+Authorization: Bearer <token>
+
+Verifies token → builds Authentication → sets context.
+
+🛡 9. More Responsibilities of Spring Security
+Beyond login & roles:
+✔ HTTP Security (CORS, HSTS, CSP)
+✔ CSRF token protection
+✔ Exception translation
+✔ Logout handling
+✔ Security headers
+✔ Session fixation protection
+✔ Password encoding
+✔ Multi-factor scenarios
+
+🧠 10. INTERNAL PIPELINE SUMMARY
+Final pipeline view:
+
+Request
+↓
+SecurityFilters
+↓
+Extract credentials (session/cookie/JWT)
+↓
+AuthenticationManager
+↓
+AuthenticationProvider
+↓
+UserDetailsService + PasswordEncoder
+↓
+Authentication Success
+↓
+SecurityContextHolder
+↓
+Authorization
+↓
+Controller
+↓
+Response
+
+🧩 11. KEY CONCEPT MAPPING (Very Important)
+| Concept                  | Responsibility                 |
+| ------------------------ | ------------------------------ |
+| `Filter`                 | intercept request              |
+| `Authentication`         | identity + credentials         |
+| `Principal`              | actual user                    |
+| `Authority`              | roles/permissions              |
+| `AuthenticationManager`  | orchestrates authentication    |
+| `AuthenticationProvider` | does the actual authentication |
+| `UserDetailsService`     | loads user from DB             |
+| `UserDetails`            | represents the user            |
+| `PasswordEncoder`        | matches password               |
+| `SecurityContext`        | holds auth for request         |
+| `SecurityContextHolder`  | global per-thread storage      |
+
+🧩 12. Stateful vs Stateless
+Spring Security can operate in:
+
+Stateful Web (Session-Based)
+✔ Suitable for UI/Thymeleaf apps
+✔ Uses Session + Cookies
+✔ CSRF needed
+
+Stateless API (JWT-Based)
+✔ For REST APIs / Microservices
+✔ No sessions
+✔ No cookies
+✔ Token in headers
+✔ No CSRF required
+
+
+Core Spring Security Component
+1. UserDetails
+The UserDetails interface represents a user in the Spring Security framework. It provides methods to get user information such as username, password, and authorities.
+Purpose: To encapsulate user information, including authentication and authorization details.
+Implementation: You can use it to extend your User Entity
+
+2. UserDetailsService
+The UserDetailsService interface is a core component in Spring Security that is used to retrieve user-related data. It has a single method: loadUserByUsername
+Purpose: To fetch user details from a datasource (e.g., database) based on the username.
+Implementation: You typically implement this interface to load user details, such as username, password, and roles, from your own user repository.
+
+3. InMemoryUserDetailsManager
+The InMemoryUserDetailsManager is a Spring Security provided implementation of UserDetailsService that stores user information in memory.
+Purpose: To store user details in memory, typically for testing or small applications.
+You define users directly in the configuration
+
+3. PasswordEncoder
+The PasswordEncoder interface is used for encoding and validating passwords. It has methods for encoding raw passwords and matching encoded passwords.
+Purpose: To securely hash passwords before storing them and to verify hashed passwords during authentication.
+Common Implementations:
+• BCryptPasswordEncoder
+• Pbkdf2PasswordEncoder
+• SCryptPasswordEncoder

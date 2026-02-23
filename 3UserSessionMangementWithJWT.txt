@@ -1,0 +1,250 @@
+🧠 1️⃣ JWT is Stateless… But Users Still Have Sessions
+
+With classic Spring Security (session-based):
+User logs in
+↓
+Server creates session
+↓
+Session stored in memory / DB
+↓
+JSESSIONID cookie
+
+Server tracks session.
+
+With JWT:
+User logs in
+↓
+JWT created
+↓
+JWT stored in client
+↓
+Each request verified independently
+
+No server session stored.
+
+BUT…
+In real systems, we still need:
+Logout
+Force logout from all devices
+Limit concurrent logins
+Track active sessions
+Revoke compromised tokens
+Invalidate refresh tokens
+
+That is session management with JWT.
+
+🧠 2️⃣ Two Types of “Sessions” in JWT World
+| Type                 | Meaning                                |
+| -------------------- | -------------------------------------- |
+| 🔹 Technical session | HTTP session (disabled in JWT)         |
+| 🔹 Logical session   | Token-based session we manage manually |
+
+We disable technical session:
+
+.sessionManagement(s ->
+    s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+)
+
+But we create logical sessions.
+
+🧱 3️⃣ What Does Session Management Mean With JWT?
+
+It usually involves:
+1️⃣ Refresh token storage
+2️⃣ Token revocation
+3️⃣ Logout support
+4️⃣ Single device login
+5️⃣ Multi-device tracking
+6️⃣ Token blacklist
+
+🔁 4️⃣ Common Session Strategies with JWT
+
+✅ Strategy A — Pure Stateless (Simple)
+Access token short-lived (10 min)
+Refresh token long-lived
+No DB tracking
+
+Pros:
+Simple
+Scalable
+
+Cons:
+Cannot force logout
+Cannot revoke immediately
+
+✅ Strategy B — Refresh Token Stored in DB (Recommended)
+When user logs in:
+Create access token
+Create refresh token
+Store refresh token in DB
+
+Now you can:
+Delete refresh token on logout
+Revoke sessions
+Track devices
+
+✅ Strategy C — Token Blacklist (Advanced)
+When user logs out:
+Store token in blacklist (Redis)
+Every request:
+Check token not blacklisted
+
+Good for:
+Enterprise apps
+Banking apps
+
+You want:
+
+🔒 Maximum 1 active session per user
+If a new login happens:
+Check if limit reached
+If yes → remove the oldest session
+Then create new one
+
+This is called:
+Concurrent Session Control with JWT
+Since JWT is stateless, we must implement this using refresh token tracking in DB (or Redis).
+
+🧠 First Important Concept
+Access tokens are short-lived (5–15 min)
+Refresh tokens represent the real session
+
+So:
+✅ We control sessions using refresh tokens
+❌ We do NOT control using access tokens
+
+🏗 Architecture Overview
+Each login creates:
+Access Token (short-lived)
+Refresh Token (long-lived)
+
+We store refresh token in DB with:
+username
+token
+createdAt
+revoked
+device info (optional)
+
+🧩 Step 1 — RefreshToken Entity (With Timestamps)
+@Entity
+public class RefreshToken {
+    @Id
+    @GeneratedValue
+    private Long id;
+    private String token;
+    private String username;
+    private boolean revoked;
+    private LocalDateTime createdAt;
+    private LocalDateTime expiryDate;
+}
+
+🧩 Step 2 — Repository Methods
+public interface RefreshTokenRepository
+        extends JpaRepository<RefreshToken, Long> {
+
+    List<RefreshToken> findByUsernameAndRevokedFalse(String username);
+
+    Optional<RefreshToken> findByToken(String token);
+
+    void deleteByToken(String token);
+}
+
+🧠 Step 3 — Define Max Session Limit
+private static final int MAX_SESSIONS = 1;
+You can change this to 2, 3, etc.
+
+🧩 Step 4 — Login Logic with Session Control
+This is where the magic happens.
+
+@PostMapping("/login")
+public Map<String, String> login(@RequestBody LoginRequest request) {
+
+    authenticationManager.authenticate(
+            new UsernamePasswordAuthenticationToken(
+                    request.username(),
+                    request.password()
+            )
+    );
+
+    String username = request.username();
+
+    // 1️⃣ Get active sessions
+    List<RefreshToken> activeSessions =
+            refreshTokenRepository
+                .findByUsernameAndRevokedFalse(username);
+
+    // 2️⃣ If max reached → delete oldest
+    if (activeSessions.size() >= MAX_SESSIONS) {
+
+        RefreshToken oldest = activeSessions.stream()
+                .sorted(Comparator.comparing(RefreshToken::getCreatedAt))
+                .findFirst()
+                .get();
+
+        refreshTokenRepository.delete(oldest);
+    }
+
+    // 3️⃣ Generate tokens
+    String accessToken = jwtService.generateAccessToken(username);
+    String refreshToken = jwtService.generateRefreshToken(username);
+
+    // 4️⃣ Save new refresh token
+    RefreshToken newToken = new RefreshToken();
+    newToken.setToken(refreshToken);
+    newToken.setUsername(username);
+    newToken.setRevoked(false);
+    newToken.setCreatedAt(LocalDateTime.now());
+    newToken.setExpiryDate(LocalDateTime.now().plusDays(7));
+
+    refreshTokenRepository.save(newToken);
+
+    return Map.of(
+            "accessToken", accessToken,
+            "refreshToken", refreshToken
+    );
+}
+
+🧠 What This Logic Does
+First Login
+No active sessions → create session
+Second Login (limit = 1)
+1 active session found
+→ delete oldest
+→ create new session
+
+Now only one session exists.
+
+🧠 What Happens to the Old Device?
+Old refresh token is deleted
+When it tries to refresh → fails
+Access token expires in ~10 min
+User effectively logged out
+That’s how we enforce session control.
+
+🧩 Step 5 — Validate Refresh Token (IMPORTANT)
+
+In /refresh endpoint:
+RefreshToken stored =
+    refreshTokenRepository.findByToken(refreshToken)
+        .orElseThrow(() ->
+            new RuntimeException("Session expired or revoked"));
+
+If deleted earlier:
+→ Refresh fails
+→ User forced to re-login
+
+🧠 Alternative Strategy (Better Performance with Redis
+Instead of sorting in Java:
+Use Redis with sorted set (timestamp as score)
+Always remove lowest score
+O(1) performance
+But DB approach is fine for most apps.
+
+🎤 Interview-Level Explanation
+Q: How do you limit concurrent sessions with JWT?
+Since JWT is stateless, we manage sessions by storing refresh tokens in the database. On login, we check the number of active refresh tokens for the user. If the maximum limit is reached, we revoke or delete the oldest refresh token before issuing a new one.
+
+🧠 Final Mental Model
+Access Token → authentication
+Refresh Token → logical session
+Database → session limit enforcement

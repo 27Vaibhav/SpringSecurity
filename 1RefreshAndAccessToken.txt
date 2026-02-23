@@ -1,0 +1,293 @@
+🧠 WHY DO WE NEED ACCESS + REFRESH TOKENS?
+Problem with only one JWT
+If we create one JWT valid for 24 hours:
+❌ If stolen → attacker has access for 24 hours
+❌ Logout is hard
+❌ Security teams hate long-lived tokens
+
+Solution
+Split responsibility:
+| Token             | Purpose               | Lifetime         |
+| ----------------- | --------------------- | ---------------- |
+| **Access Token**  | Authenticate requests | Short (5–15 min) |
+| **Refresh Token** | Get new access token  | Long (7–30 days) |
+
+🧠 HIGH-LEVEL FLOW (MEMORIZE THIS)
+LOGIN
+↓
+Access Token (short)
+Refresh Token (long)
+↓
+Client uses Access Token
+↓
+Access Token expires
+↓
+Client calls /refresh
+↓
+New Access Token issued
+
+🔑 WHAT EACH TOKEN DOES
+🔹 Access Token
+Sent on every API request
+Used by JwtAuthenticationFilter
+Short-lived
+If expired → 401
+
+🔹 Refresh Token
+Used only once in a while
+Sent only to /auth/refresh
+Stored securely (DB / Redis)
+Can be revoked
+
+🔁 COMPLETE REQUEST PIPELINE (WITH REFRESH)
+Request → JWT Filter → Access Token Valid?
+   ✔ yes → authenticate → controller
+   ❌ expired → 401 → client calls /refresh
+
+🧠 TOKEN STRATEGY (VERY IMPORTANT)
+| Token             | Stored where | HttpOnly | Sent automatically |
+| ----------------- | ------------ | -------- | ------------------ |
+| **Access Token**  | Cookie       | ✅        | ✅                  |
+| **Refresh Token** | Cookie       | ✅        | ✅                  |
+
+STEP 1️⃣ COOKIE NAMES (CONVENTION)
+ACCESS_TOKEN = "ACCESS_TOKEN"
+REFRESH_TOKEN = "REFRESH_TOKEN"
+
+STEP 2️⃣ JWT SERVICE (SAME AS BEFORE)
+
+(No change — JWT creation/verification stays identical)
+
+@Component
+public class JwtService {
+
+    private static final String SECRET =
+        "mySuperSecretKeyForJwtSigning1234567890";
+
+    private Key key() {
+        return Keys.hmacShaKeyFor(SECRET.getBytes());
+    }
+
+    public String generateAccessToken(String username) {
+        return Jwts.builder()
+                .setSubject(username)
+                .setIssuedAt(new Date())
+                .setExpiration(new Date(System.currentTimeMillis() + 10 * 60 * 1000))
+                .signWith(key(), SignatureAlgorithm.HS256)
+                .compact();
+    }
+
+    public String generateRefreshToken(String username) {
+        return Jwts.builder()
+                .setSubject(username)
+                .claim("type", "refresh")
+                .setIssuedAt(new Date())
+                .setExpiration(new Date(System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000))
+                .signWith(key(), SignatureAlgorithm.HS256)
+                .compact();
+    }
+
+    public Claims extractClaims(String token) {
+        return Jwts.parserBuilder()
+                .setSigningKey(key())
+                .build()
+                .parseClaimsJws(token)
+                .getBody();
+    }
+}
+
+STEP 3️⃣ LOGIN → SET HttpOnly COOKIES
+
+🔥 THIS IS THE MOST IMPORTANT PART
+
+@PostMapping("/login")
+public ResponseEntity<?> login(@RequestBody LoginRequest request,
+                               HttpServletResponse response) {
+
+    authenticationManager.authenticate(
+        new UsernamePasswordAuthenticationToken(
+            request.username(),
+            request.password()
+        )
+    );
+
+    String accessToken = jwtService.generateAccessToken(request.username());
+    String refreshToken = jwtService.generateRefreshToken(request.username());
+
+    // Access Token Cookie
+    ResponseCookie accessCookie = ResponseCookie.from("ACCESS_TOKEN", accessToken)
+            .httpOnly(true)
+            .secure(true)        // HTTPS only
+            .path("/")
+            .maxAge(10 * 60)
+            .sameSite("Strict")
+            .build();
+
+    // Refresh Token Cookie
+    ResponseCookie refreshCookie = ResponseCookie.from("REFRESH_TOKEN", refreshToken)
+            .httpOnly(true)
+            .secure(true)
+            .path("/auth/refresh")
+            .maxAge(7 * 24 * 60 * 60)
+            .sameSite("Strict")
+            .build();
+
+    response.addHeader(HttpHeaders.SET_COOKIE, accessCookie.toString());
+    response.addHeader(HttpHeaders.SET_COOKIE, refreshCookie.toString());
+
+    return ResponseEntity.ok("Logged in");
+}
+
+🔍 WHAT JUST HAPPENED?
+
+✔ Tokens created
+✔ Cookies marked HttpOnly
+✔ JS cannot read them
+✔ Browser auto-sends them on next request
+
+STEP 4️⃣ JWT FILTER (READ TOKEN FROM COOKIE)
+🔥 JWT now comes from COOKIE, not header
+@Component
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
+
+    private final JwtService jwtService;
+    private final UserDetailsService userDetailsService;
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request,
+                                    HttpServletResponse response,
+                                    FilterChain chain)
+            throws IOException, ServletException {
+
+        String token = null;
+
+        if (request.getCookies() != null) {
+            for (Cookie cookie : request.getCookies()) {
+                if ("ACCESS_TOKEN".equals(cookie.getName())) {
+                    token = cookie.getValue();
+                }
+            }
+        }
+
+        if (token == null) {
+            chain.doFilter(request, response);
+            return;
+        }
+
+        try {
+            Claims claims = jwtService.extractClaims(token);
+            String username = claims.getSubject();
+
+            UserDetails user =
+                userDetailsService.loadUserByUsername(username);
+
+            UsernamePasswordAuthenticationToken auth =
+                new UsernamePasswordAuthenticationToken(
+                    user, null, user.getAuthorities()
+                );
+
+            SecurityContextHolder.getContext().setAuthentication(auth);
+
+        } catch (JwtException e) {
+            response.setStatus(401);
+            response.getWriter().write("Invalid or expired access token");
+            return;
+        }
+
+        chain.doFilter(request, response);
+    }
+}
+
+STEP 5️⃣ REFRESH TOKEN ENDPOINT (COOKIE-BASED)
+@PostMapping("/refresh")
+public ResponseEntity<?> refresh(HttpServletRequest request,
+                                 HttpServletResponse response) {
+
+    String refreshToken = null;
+
+    if (request.getCookies() != null) {
+        for (Cookie cookie : request.getCookies()) {
+            if ("REFRESH_TOKEN".equals(cookie.getName())) {
+                refreshToken = cookie.getValue();
+            }
+        }
+    }
+
+    if (refreshToken == null) {
+        return ResponseEntity.status(401).body("No refresh token");
+    }
+
+    Claims claims = jwtService.extractClaims(refreshToken);
+
+    if (!"refresh".equals(claims.get("type"))) {
+        return ResponseEntity.status(401).body("Invalid refresh token");
+    }
+
+    String username = claims.getSubject();
+
+    String newAccessToken = jwtService.generateAccessToken(username);
+
+    ResponseCookie newAccessCookie = ResponseCookie.from("ACCESS_TOKEN", newAccessToken)
+            .httpOnly(true)
+            .secure(true)
+            .path("/")
+            .maxAge(10 * 60)
+            .sameSite("Strict")
+            .build();
+
+    response.addHeader(HttpHeaders.SET_COOKIE, newAccessCookie.toString());
+
+    return ResponseEntity.ok("Access token refreshed");
+}
+
+STEP 6️⃣ LOGOUT (CLEAR COOKIES)
+@PostMapping("/logout")
+public ResponseEntity<?> logout(HttpServletResponse response) {
+
+    ResponseCookie deleteAccess = ResponseCookie.from("ACCESS_TOKEN", "")
+            .httpOnly(true)
+            .secure(true)
+            .path("/")
+            .maxAge(0)
+            .build();
+
+    ResponseCookie deleteRefresh = ResponseCookie.from("REFRESH_TOKEN", "")
+            .httpOnly(true)
+            .secure(true)
+            .path("/auth/refresh")
+            .maxAge(0)
+            .build();
+
+    response.addHeader(HttpHeaders.SET_COOKIE, deleteAccess.toString());
+    response.addHeader(HttpHeaders.SET_COOKIE, deleteRefresh.toString());
+
+    return ResponseEntity.ok("Logged out");
+}
+
+STEP 7️⃣ SECURITY FILTER CHAIN (IMPORTANT FOR COOKIES)
+@Bean
+SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+
+    http
+        .csrf(csrf -> csrf.disable()) // OR configure CSRF token if browser app
+        .sessionManagement(s ->
+            s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+        )
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/auth/login", "/auth/refresh", "/auth/logout")
+            .permitAll()
+            .anyRequest().authenticated()
+        )
+        .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
+
+    return http.build();
+}
+
+🔐 IMPORTANT SECURITY NOTES (INTERVIEW GOLD)
+
+✔ HttpOnly cookies prevent XSS token theft
+✔ Use SameSite=Strict or Lax
+✔ Use Secure=true (HTTPS only)
+✔ Access token short-lived
+✔ Refresh token path-restricted
+✔ CSRF protection required for browser apps

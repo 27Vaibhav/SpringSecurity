@@ -1,0 +1,233 @@
+🧠 First: What Problem Does JWT Solve?
+Traditional (session-based):
+Client → Login → Server creates session → Session stored in server memory
+
+Problems:
+❌ Not scalable
+❌ Hard with microservices
+❌ Sticky sessions needed
+❌ Server memory usage
+JWT solves this by making authentication stateless.
+
+🟩 What is JWT (JSON Web Token)?
+JWT is a self-contained token that proves:
+who the user is
+what they are allowed to do
+whether the token is still valid
+
+📌 The server does NOT store the token
+📌 The client sends the token on every request
+
+🧩 JWT Structure (VERY IMPORTANT)
+A JWT has 3 parts, separated by dots (.):
+HEADER.PAYLOAD.SIGNATURE
+
+Example:
+eyJhbGciOiJIUzI1NiJ9
+.eyJzdWIiOiJ2YWliaGF2Iiwicm9sZXMiOlsiVVNFUiJdLCJleHAiOjE3MDAwMDB9
+.zK4KX9YtK0Z7Kc8P7sK...
+
+1️⃣ JWT HEADER – How is it signed?
+{
+  "alg": "HS256",
+  "typ": "JWT"
+}
+
+Meaning:
+alg → algorithm used to sign token
+HS256 → HMAC with SHA-256
+📌 Header is Base64-encoded (not encrypted).
+
+2️⃣ JWT PAYLOAD – User Data (Claims)
+{
+  "sub": "vaibhav",
+  "roles": ["USER"],
+  "iat": 1700000000,
+  "exp": 1700003600
+}
+
+Common claims:
+| Claim | Meaning                     |
+| ----- | --------------------------- |
+| sub   | subject (username / userId) |
+| roles | authorities                 |
+| iat   | issued at                   |
+| exp   | expiry time                 |
+
+📌 Payload is visible, not encrypted
+🚫 Never put passwords or secrets here
+
+3️⃣ JWT SIGNATURE – The Security Part
+Signature is created like:
+HMACSHA256(
+  base64(header) + "." + base64(payload),
+  secretKey
+)
+
+This ensures:
+token was created by your server
+token was not modified
+If payload is tampered → signature mismatch → token rejected
+
+🔐 JWT CREATION (Login Phase)
+Let’s assume user logs in with username + password.
+
+Step 1: User authenticates normally
+POST /login
+{
+  "username": "vaibhav",
+  "password": "1234"
+}
+
+Spring Security:
+verifies credentials
+loads roles
+
+Step 2: Server CREATES JWT
+Pseudocode logic:
+String token = Jwts.builder()
+    .setSubject(username)
+    .claim("roles", roles)
+    .setIssuedAt(now)
+    .setExpiration(now + 1 hour)
+    .signWith(secretKey)
+    .compact();
+
+📌 Server sends token back:
+{
+  "token": "eyJhbGciOiJIUzI1NiJ9..."
+}
+
+Step 3: Client stores token
+Client stores JWT in:
+memory (best)
+localStorage (risk)
+cookie (httpOnly if possible)
+
+🔁 JWT VERIFICATION (Every Request)
+Now the important part.
+Client sends request:
+GET /api/orders
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
+
+Server-side verification steps (IN ORDER)
+✅ Step 1: Extract token
+From header:
+Authorization: Bearer <token>
+
+✅ Step 2: Verify SIGNATURE
+Server recomputes signature using same secret key.
+If signature invalid → ❌ reject
+This prevents token tampering
+
+✅ Step 3: Check EXPIRY
+if (token.exp < now) → reject
+Expired token → ❌ unauthorized
+
+✅ Step 4: Read PAYLOAD
+Now server trusts payload:
+{
+  "sub": "vaibhav",
+  "roles": ["USER"]
+}
+
+✅ Step 5: Create Authentication object
+Spring Security creates:
+Authentication auth =
+  new UsernamePasswordAuthenticationToken(
+      username,
+      null,
+      authorities
+  );
+
+✅ Step 6: Store in SecurityContext
+SecurityContextHolder.getContext().setAuthentication(auth);
+
+From this point:
+@PreAuthorize
+hasRole
+authenticated()
+
+ALL work normally.
+🧠 Why JWT is Stateless
+
+Server does NOT:
+store sessions
+store tokens
+remember users
+
+Each request:
+JWT → verify → authenticate → proceed
+This is why JWT scales well.
+
+⚠️ Common JWT Misunderstandings
+❌ JWT ≠ encryption
+✔ JWT is signed, not encrypted
+❌ JWT ≠ authorization
+✔ JWT only carries claims; Spring enforces access
+❌ JWT ≠ forever
+✔ JWT must expire
+
+🔐 JWT Security Best Practices
+✔ Short expiration (15–60 min)
+✔ Use refresh tokens
+✔ Use strong secret / RSA keys
+✔ Always validate signature
+✔ HTTPS only
+✔ Never trust client-side data blindly
+
+🧩 JWT vs Session (Quick Comparison)
+| Feature       | Session | JWT |
+| ------------- | ------- | --- |
+| Stateful      | Yes     | No  |
+| Server memory | Yes     | No  |
+| Scales well   | ❌       | ✔   |
+| Microservices | ❌       | ✔   |
+| CSRF needed   | ✔       | ❌   |
+| Logout easy   | ✔       | ❌   |
+
+🎤 Interview-Ready Answers
+Q: What is JWT?
+➡ A stateless, signed token carrying user identity and claims.
+Q: How JWT is verified?
+➡ Signature validation + expiry check.
+Q: Where is JWT stored on server?
+➡ Nowhere (stateless).
+Q: Why JWT is scalable?
+➡ No session storage, no server memory.
+
+🔑 Key Idea (MEMORIZE THIS)
+
+JWT lives inside a SECURITY FILTER
+Just like:
+Form Login
+Basic Auth
+OAuth2
+JWT is handled by a filter.
+
+🧩 Where JWT Fits (High-Level)
+JWT comes into play here 👇
+SecurityFilterChain
+   ↓
+[ JWT Authentication Filter ]   👈 JWT HERE
+   ↓
+SecurityContext
+   ↓
+Authorization
+
+So the pipeline becomes:
+SecurityFilterAutoConfiguration
+   ↓
+DelegatingFilterProxy
+   ↓
+FilterChainProxy
+   ↓
+SecurityFilterChain
+   ↓
+[ JWT Authentication Filter ]   👈 validates token
+   ↓
+SecurityContextHolder           👈 stores Authentication
+   ↓
+AuthorizationFilter             👈 checks roles
+   ↓
+Controller

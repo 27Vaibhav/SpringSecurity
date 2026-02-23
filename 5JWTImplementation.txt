@@ -1,0 +1,210 @@
+STEP 1 — Add JWT Dependency
+Maven
+<dependency>
+  <groupId>io.jsonwebtoken</groupId>
+  <artifactId>jjwt-api</artifactId>
+  <version>0.11.5</version>
+</dependency>
+
+<dependency>
+  <groupId>io.jsonwebtoken</groupId>
+  <artifactId>jjwt-impl</artifactId>
+  <version>0.11.5</version>
+  <scope>runtime</scope>
+</dependency>
+
+<dependency>
+  <groupId>io.jsonwebtoken</groupId>
+  <artifactId>jjwt-jackson</artifactId>
+  <version>0.11.5</version>
+  <scope>runtime</scope>
+</dependency>
+
+STEP 2 — JWT Utility (CREATE & VERIFY TOKENS)
+@Component
+public class JwtService {
+    private final String SECRET = "mySuperSecretKeyForJwtSigning123456";
+
+    public String generateToken(String username) {
+        return Jwts.builder()
+                .setSubject(username)
+                .setIssuedAt(new Date())
+                .setExpiration(new Date(System.currentTimeMillis() + 1000 * 60 * 60)) // 1 hour
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes()), SignatureAlgorithm.HS256)
+                .compact();
+    }
+
+    public String extractUsername(String token) {
+        return getClaims(token).getSubject();
+    }
+
+    public boolean isTokenValid(String token) {
+        return !getClaims(token).getExpiration().before(new Date());
+    }
+
+    private Claims getClaims(String token) {
+        return Jwts.parserBuilder()
+                .setSigningKey(Keys.hmacShaKeyFor(SECRET.getBytes()))
+                .build()
+                .parseClaimsJws(token)
+                .getBody();
+    }
+}
+
+Big picture first: What is this class doing?
+JwtService is a utility/service class whose job is to:
+Generate a JWT token when a user logs in
+Read data (claims) from an existing JWT token
+Validate whether the token is still valid or expired
+
+Complete code explanation (line by line)
+2️⃣ Secret Key
+private final String SECRET = "mySuperSecretKeyForJwtSigning123456";
+This is the secret key used to sign and verify JWTs
+Only the server should know this key
+If someone doesn’t have this key → they cannot forge tokens
+
+⚠️ In production:
+Store this in application.properties or env variable
+Make it long and strong
+
+3️⃣ Generating JWT Token
+public String generateToken(String username) {
+    return Jwts.builder()
+            .setSubject(username)
+            .setIssuedAt(new Date())
+            .setExpiration(new Date(System.currentTimeMillis() + 1000 * 60 * 60))
+            .signWith(Keys.hmacShaKeyFor(SECRET.getBytes()), SignatureAlgorithm.HS256)
+            .compact();
+}
+
+What happens step by step:
+🔹 Jwts.builder()
+Starts building a JWT
+
+🔹 .setSubject(username)
+Sets the subject of the token
+Usually the username or userId
+This will later be extracted using getSubject()
+
+🔹 .setIssuedAt(new Date())
+Token creation time
+
+🔹 .setExpiration(...)
+System.currentTimeMillis() + 1000 * 60 * 60
+Token expires after 1 hour
+After this time → token becomes invalid
+
+🔹 .signWith(...)
+Keys.hmacShaKeyFor(SECRET.getBytes()), SignatureAlgorithm.HS256
+
+Signs the token using:
+Secret key
+HS256 algorithm (HMAC SHA-256)
+
+This ensures:
+Token cannot be modified
+Server can verify authenticity
+
+🔹 .compact()
+Converts everything into a JWT string
+
+Example:
+eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ2YWliaGF2IiwiZXhwIjoxNz...signature
+
+4️⃣ Extract Username from Token
+public String extractUsername(String token) {
+    return getClaims(token).getSubject();
+}
+
+Calls getClaims(token)
+From claims, extracts subject
+Subject = username (because we stored it earlier)
+
+🔥 MOST IMPORTANT PART: getClaims()
+This is what you specifically asked 👇
+private Claims getClaims(String token) {
+    return Jwts.parserBuilder()
+            .setSigningKey(Keys.hmacShaKeyFor(SECRET.getBytes()))
+            .build()
+            .parseClaimsJws(token)
+            .getBody();
+}
+
+What is Claims?
+Claims = payload of the JWT
+
+It contains:
+sub → subject (username)
+iat → issued at
+exp → expiration
+custom fields (if any)
+
+Example claims inside token:
+{
+  "sub": "vaibhav",
+  "iat": 1700000000,
+  "exp": 1700003600
+}
+
+Step-by-step explanation of getClaims()
+🔹 Jwts.parserBuilder()
+Creates a JWT parser
+Used for reading and validating tokens
+
+🔹 .setSigningKey(...)
+Keys.hmacShaKeyFor(SECRET.getBytes())
+
+Tells parser:
+“Use this secret key to verify the token signature”
+If:
+Key is wrong ❌
+Token is tampered ❌
+→ Exception is thrown
+
+🔹 .build()
+Builds the parser
+
+🔹 .parseClaimsJws(token)
+Parses the JWT string
+Validates:
+Signature
+Expiration
+Structure
+
+If token is:
+Expired → exception
+Modified → exception
+Invalid → exception
+
+🔹 .getBody()
+Extracts only the payload (claims)
+
+Returns Claims object
+✅ This is the decoded + verified data inside the JWT
+
+5️⃣ Token Validation
+public boolean isTokenValid(String token) {
+    return !getClaims(token).getExpiration().before(new Date());
+}
+
+What it does:
+Extracts claims
+Gets expiration date
+
+Checks:
+expiration < currentTime
+
+If expired → ❌ invalid
+If not expired → ✅ valid
+
+⚠️ Note:
+Signature validation already happens inside getClaims()
+
+🧠 First: What problem JWT is solving?
+“How does the server know who you are on every request without storing session data?”
+JWT answer:
+👉 Client carries proof (token)
+👉 Server verifies it every time
+
+No server-side session.
